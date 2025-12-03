@@ -1,0 +1,231 @@
+<Window x:Class="WordOverlayProofreader.Overlay.OverlayWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:d="http://schemas.microsoft.com/expression/blend/2008" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:local="clr-namespace:WordOverlayProofreader.Overlay" mc:Ignorable="d" Title="WordOverlayProofreader" WindowStyle="None" AllowsTransparency="True" Background="Transparent" Topmost="True" ShowInTaskbar="False" Loaded="Window_Loaded" WindowState="Maximized">
+
+  <Grid>
+    <Canvas x:Name="OverlayCanvas">
+      <!-- Squiggles will be drawn here -->
+    </Canvas>
+
+    <!-- Spelling mistake tooltip matching the design -->
+    <Popup x:Name="SuggestionPopup" Placement="Bottom" StaysOpen="True" AllowsTransparency="True" VerticalOffset="8">
+      <Border Background="White" BorderBrush="#FF0000" BorderThickness="2" CornerRadius="8" Padding="0" MinWidth="280" MaxWidth="380">
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.2" Color="#000000" />
+        </Border.Effect>
+        <StackPanel>
+          <!-- Title with close button -->
+          <Grid Margin="16,14,16,12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" x:Name="TooltipTitleText" Text="Spelling mistake detected" FontSize="14" FontWeight="SemiBold" Foreground="Black" VerticalAlignment="Center" />
+            <Button Grid.Column="1" x:Name="CloseTooltipButton" Click="CloseTooltip_Click" Background="Transparent" BorderThickness="0" 
+                    Cursor="Hand" Padding="4" Width="24" Height="24" ToolTip="Close">
+              <Button.Content>
+                <TextBlock Text="✕" FontSize="16" Foreground="#999999" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Button.Content>
+              <Button.Style>
+                <Style TargetType="Button">
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="3">
+                          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                  <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter Property="Background" Value="#F5F5F5"/>
+                      <Setter Property="Foreground" Value="#666666"/>
+                    </Trigger>
+                  </Style.Triggers>
+                </Style>
+              </Button.Style>
+            </Button>
+          </Grid>
+
+          <!-- Original text -->
+          <Grid Margin="16,0,16,12">
+            <TextBlock>
+              <Run Text="Original: " FontSize="12" Foreground="Black" />
+              <Run x:Name="OriginalTextRun" FontSize="12" Foreground="Black" />
+            </TextBlock>
+          </Grid>
+
+          <!-- Light blue suggestion section -->
+          <Border Background="#E3F2FD" CornerRadius="6" Margin="16,0,16,12" Padding="0">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              
+              <!-- Accept button on the left -->
+              <Button Grid.Column="0" x:Name="AcceptButton" Content="Accept" Click="ApplySuggestion_Click" PreviewMouseDown="ApplyFromTooltip_PreviewMouseDown" 
+                      Background="#42A5F5" Foreground="White" BorderThickness="0" FontSize="13" FontWeight="SemiBold" 
+                      Cursor="Hand" Padding="56,20" Margin="12,12,12,12" MinWidth="70" IsHitTestVisible="True">
+                <Button.Style>
+                  <Style TargetType="Button">
+                    <Setter Property="Template">
+                      <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                          <Border Background="{TemplateBinding Background}" CornerRadius="6">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                          </Border>
+                        </ControlTemplate>
+                      </Setter.Value>
+                    </Setter>
+                    <Style.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter Property="Background" Value="#2196F3"/>
+                      </Trigger>
+                    </Style.Triggers>
+                  </Style>
+                </Button.Style>
+              </Button>
+
+              <!-- Most Likely and suggestion on the right -->
+              <StackPanel Grid.Column="1" Margin="80,12,12,12" VerticalAlignment="Center">
+                <TextBlock Text="Most Likely" FontSize="11" FontWeight="Medium" Foreground="#1976D2" Margin="0,0,0,4" />
+                <TextBlock x:Name="SuggestionText" FontSize="16" FontWeight="SemiBold" Foreground="#F44336" />
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <!-- Dismiss button at bottom right -->
+          <Grid Margin="16,0,16,14">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            
+            <Button Grid.Column="1" Content="Dismiss" Click="Ignore_Click" Height="32" 
+                    Background="#E0E0E0" Foreground="Black" BorderThickness="0" 
+                    FontSize="12" FontWeight="Medium" Cursor="Hand" Padding="56,20" MinWidth="70" ToolTip="Ignore this suggestion">
+              <Button.Style>
+                <Style TargetType="Button">
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="6">
+                          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                  <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter Property="Background" Value="#D0D0D0"/>
+                    </Trigger>
+                  </Style.Triggers>
+                </Style>
+              </Button.Style>
+            </Button>
+          </Grid>
+        </StackPanel>
+      </Border>
+    </Popup>
+
+    <!-- Error tooltip for Quranic verse detection -->
+    <Popup x:Name="ErrorTooltip" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" VerticalOffset="8">
+      <Border Background="#FF5252" BorderBrush="#D32F2F" BorderThickness="2" CornerRadius="8" Padding="16,12" MinWidth="250" MaxWidth="350">
+        <Border.Effect>
+          <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.3" Color="#000000" />
+        </Border.Effect>
+        <TextBlock x:Name="ErrorText" Text="" FontSize="13" FontWeight="Medium" Foreground="White" TextWrapping="Wrap" />
+      </Border>
+    </Popup>
+
+    <!-- Quranic Verse Tooltip matching the design -->
+    <Popup x:Name="QuranicTooltip" Placement="Top" StaysOpen="True" AllowsTransparency="True" VerticalOffset="-8">
+      <Grid>
+        <!-- Green triangular pointer pointing upward -->
+        <Path x:Name="QuranicTooltipPointer" Data="M 0,0 L 10,10 L 20,0 Z" Fill="#4CAF50" Stroke="#4CAF50" StrokeThickness="0" 
+              HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,-1" />
+        
+        <!-- Main tooltip box -->
+        <Border Background="White" BorderBrush="#4CAF50" BorderThickness="2" CornerRadius="8" Padding="0" MinWidth="300" MaxWidth="450" Margin="0,10,0,0">
+          <Border.Effect>
+            <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.2" Color="#000000" />
+          </Border.Effect>
+          <StackPanel>
+            <!-- Header: "Quranic Verse Detected" with close button -->
+            <Grid Margin="16,14,16,12">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="Quranic Verse Detected" FontSize="14" FontWeight="SemiBold" Foreground="Black" 
+                         VerticalAlignment="Center" />
+              <Button Grid.Column="1" x:Name="CloseQuranicTooltipButton" Click="CloseQuranicTooltip_Click" 
+                      Background="Transparent" BorderThickness="0" 
+                      Cursor="Hand" Padding="4" Width="24" Height="24" ToolTip="Close">
+                <Button.Content>
+                  <TextBlock Text="✕" FontSize="16" Foreground="#999999" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Button.Content>
+                <Button.Style>
+                  <Style TargetType="Button">
+                    <Setter Property="Template">
+                      <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                          <Border Background="{TemplateBinding Background}" CornerRadius="3">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                          </Border>
+                        </ControlTemplate>
+                      </Setter.Value>
+                    </Setter>
+                    <Style.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter Property="Background" Value="#F5F5F5"/>
+                        <Setter Property="Foreground" Value="#666666"/>
+                      </Trigger>
+                    </Style.Triggers>
+                  </Style>
+                </Button.Style>
+              </Button>
+            </Grid>
+            
+            <!-- Scrollable list of verses -->
+            <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" Margin="16,0,16,12">
+              <ItemsControl x:Name="QuranicVersesList">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border x:Name="VerseBorder" Background="#F5F5F5" BorderBrush="#E0E0E0" BorderThickness="1" 
+                            CornerRadius="6" Margin="0,0,0,8" Padding="12,10" 
+                            Cursor="Hand" MouseLeftButtonDown="QuranicVerseItem_Click">
+                      <Border.Style>
+                        <Style TargetType="Border">
+                          <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                              <Setter Property="Background" Value="#E8F5E9"/>
+                              <Setter Property="BorderBrush" Value="#4CAF50"/>
+                            </Trigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Border.Style>
+                      <StackPanel>
+                        <!-- Arabic verse text (green, larger font) -->
+                        <TextBlock Text="{Binding MatchedText}" FontSize="18" FontWeight="SemiBold" 
+                                   Foreground="#4CAF50" TextAlignment="Center" TextWrapping="Wrap" 
+                                   FontFamily="Arial, Segoe UI" Margin="0,0,0,6"/>
+                        <!-- Reference: Chapter name and verse numbers (gray, smaller font) -->
+                        <TextBlock Text="{Binding Reference}" FontSize="11" Foreground="#666666" 
+                                   TextAlignment="Center" TextWrapping="Wrap"/>
+                      </StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+            
+            <!-- Footer: Selected verse info (if any) -->
+            <TextBlock x:Name="QuranicReferenceText" Text="" FontSize="11" Foreground="#666666" 
+                       TextAlignment="Center" Margin="16,0,16,14" TextWrapping="Wrap" Visibility="Collapsed" />
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Popup>
+  </Grid>
+</Window>

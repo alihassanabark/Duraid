@@ -1,0 +1,58 @@
+<Window x:Class="WordOverlayProofreader.Overlay.SelectionButton" 
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" 
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" 
+        Title="" 
+        Height="50" 
+        Width="200" 
+        WindowStyle="None" 
+        AllowsTransparency="True" 
+        Background="Transparent" 
+        Topmost="True" 
+        ShowInTaskbar="False" 
+        ResizeMode="NoResize"
+        Focusable="False"
+        MouseDown="Window_MouseDown"
+        MouseMove="Window_MouseMove"
+        MouseUp="Window_MouseUp">
+
+  <Grid>
+    <!-- Main Button -->
+    <Border x:Name="ButtonBorder" 
+            Background="#001D72" 
+            CornerRadius="8" 
+            Padding="12,10" 
+            Cursor="Hand"
+            MouseLeftButtonDown="Button_MouseLeftButtonDown">
+      <Border.Effect>
+        <DropShadowEffect BlurRadius="10" ShadowDepth="2" Opacity="0.3" />
+      </Border.Effect>
+      
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <!-- Book Icon (Unicode) -->
+        <TextBlock Text="📖" 
+                   FontSize="18" 
+                   Margin="0,0,8,0" 
+                   VerticalAlignment="Center"/>
+        
+        <!-- Text -->
+        <TextBlock Text="Detect Quranic Verse" 
+                   FontSize="13" 
+                   FontWeight="SemiBold" 
+                   Foreground="White" 
+                   VerticalAlignment="Center"/>
+      </StackPanel>
+    </Border>
+    
+    <!-- Downward Triangle Pointer -->
+    <Path x:Name="TrianglePointer"
+          Data="M 0,0 L 10,0 L 5,8 Z"
+          Fill="#001D72"
+          HorizontalAlignment="Center"
+          VerticalAlignment="Bottom"
+          Margin="0,0,0,-8"
+          Width="10"
+          Height="8"
+          Stretch="Uniform"/>
+  </Grid>
+</Window>
+
