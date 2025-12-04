@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
 using System.Windows.Forms;
+using System.Threading;
 using AutomationCondition = System.Windows.Automation.Condition;
 
 namespace NotepadOverlayProofreader.Addin
@@ -65,6 +66,106 @@ namespace NotepadOverlayProofreader.Addin
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        // Windows API for clipboard operations (doesn't require STA thread)
+        [DllImport("user32.dll")]
+        private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+        [DllImport("user32.dll")]
+        private static extern bool CloseClipboard();
+
+        [DllImport("user32.dll")]
+        private static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GlobalLock(IntPtr hMem);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GlobalUnlock(IntPtr hMem);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GlobalFree(IntPtr hMem);
+
+        private const uint CF_TEXT = 1;
+        private const uint CF_UNICODETEXT = 13;
+        private const uint GMEM_MOVEABLE = 0x0002;
+        private const uint GMEM_ZEROINIT = 0x0040;
+
+        /// <summary>
+        /// Sets clipboard text using Windows API (works without STA thread)
+        /// </summary>
+        private bool SetClipboardTextViaAPI(string text)
+        {
+            try
+            {
+                if (!OpenClipboard(IntPtr.Zero))
+                {
+                    Console.WriteLine($"[NotepadTextExtractor] Failed to open clipboard");
+                    return false;
+                }
+
+                try
+                {
+                    EmptyClipboard();
+
+                    // Allocate memory for Unicode text
+                    byte[] unicodeBytes = System.Text.Encoding.Unicode.GetBytes(text + "\0");
+                    IntPtr hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (UIntPtr)unicodeBytes.Length);
+                    
+                    if (hMem == IntPtr.Zero)
+                    {
+                        Console.WriteLine($"[NotepadTextExtractor] Failed to allocate memory for clipboard");
+                        return false;
+                    }
+
+                    try
+                    {
+                        IntPtr pMem = GlobalLock(hMem);
+                        if (pMem != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                System.Runtime.InteropServices.Marshal.Copy(unicodeBytes, 0, pMem, unicodeBytes.Length);
+                            }
+                            finally
+                            {
+                                GlobalUnlock(hMem);
+                            }
+                        }
+
+                        if (SetClipboardData(CF_UNICODETEXT, hMem) == IntPtr.Zero)
+                        {
+                            Console.WriteLine($"[NotepadTextExtractor] Failed to set clipboard data");
+                            GlobalFree(hMem);
+                            return false;
+                        }
+
+                        // Don't free hMem - clipboard now owns it
+                        return true;
+                    }
+                    catch
+                    {
+                        GlobalFree(hMem);
+                        throw;
+                    }
+                }
+                finally
+                {
+                    CloseClipboard();
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[NotepadTextExtractor] SetClipboardTextViaAPI failed: {ex.Message}");
+                return false;
+            }
+        }
 
         /// <summary>
         /// Checks if Notepad is currently active/running
@@ -260,8 +361,8 @@ namespace NotepadOverlayProofreader.Addin
                     string text = tp.DocumentRange.GetText(-1);
                     if (!string.IsNullOrEmpty(text))
                     {
-                        Console.WriteLine($"[NotepadTextExtractor] Extracted text via TextPattern: {text.Length} characters");
-                        return text;
+                    Console.WriteLine($"[NotepadTextExtractor] Extracted text via TextPattern: {text.Length} characters");
+                    return text;
                     }
                 }
 
@@ -273,8 +374,8 @@ namespace NotepadOverlayProofreader.Addin
                     if (!string.IsNullOrEmpty(text))
                     {
                         Console.WriteLine($"[NotepadTextExtractor] Extracted text via ValuePattern: {text.Length} characters");
-                        return text;
-                    }
+                    return text;
+                }
                 }
 
                 Console.WriteLine("[NotepadTextExtractor] Could not get text from edit control");
@@ -344,10 +445,32 @@ namespace NotepadOverlayProofreader.Addin
         /// <summary>
         /// Replaces text in the Notepad edit control at the specified range
         /// </summary>
+        /// <summary>
+        /// Checks if running on Windows 11 or later
+        /// </summary>
+        private static bool IsWindows11OrLater()
+        {
+            try
+            {
+                Version osVersion = Environment.OSVersion.Version;
+                int buildNumber = osVersion.Build;
+                // Windows 11 and later have build number >= 22000
+                return buildNumber >= 22000;
+            }
+            catch
+            {
+                // Default to Windows 10 for safety
+                return false;
+            }
+        }
+
         public void ReplaceTextInNotepad(int from, int to, string replacement)
         {
             try
             {
+                bool isWindows11 = IsWindows11OrLater();
+                Console.WriteLine($"[NotepadTextExtractor] ReplaceTextInNotepad called: from={from}, to={to}, replacement='{replacement}' (OS: {(isWindows11 ? "Windows 11" : "Windows 10")})");
+                
                 if (_editElement == null)
                 {
                     _notepadWindow = FindNotepadWindow();
@@ -363,70 +486,305 @@ namespace NotepadOverlayProofreader.Addin
                 _editElement.SetFocus();
                 System.Threading.Thread.Sleep(100);
 
-                // Try TextPattern first (works for modern Notepad)
-                if (_editElement.TryGetCurrentPattern(TextPattern.Pattern, out object? textPatternObj))
+                // Get current text first for verification
+                string? currentText = GetNotepadText();
+                Console.WriteLine($"[NotepadTextExtractor] Current text length: {currentText?.Length ?? 0}");
+                Console.WriteLine($"[NotepadTextExtractor] Current text: '{currentText}'");
+                
+                if (string.IsNullOrEmpty(currentText) || from < 0 || to > currentText.Length || from >= to)
                 {
-                    try
-                    {
-                        var tp = (TextPattern)textPatternObj;
-                        var documentRange = tp.DocumentRange;
+                    Console.WriteLine($"[NotepadTextExtractor] Invalid text or range for replacement: from={from}, to={to}, textLength={currentText?.Length ?? 0}");
+                    return;
+                }
+                
+                // Log what text we're about to replace
+                string textToReplace = currentText.Substring(from, to - from);
+                Console.WriteLine($"[NotepadTextExtractor] Text to replace at position {from}-{to}: '{textToReplace}'");
+                Console.WriteLine($"[NotepadTextExtractor] Will replace with: '{replacement}'");
 
-                        // Create a range for the text to replace
-                        var targetRange = documentRange.Clone();
-                        
-                        // Move to start position
-                        int moved = targetRange.Move(TextUnit.Character, from);
-                        if (moved == from)
+                // Build the new text with replacement (used by both Windows 10 and 11)
+                string newText = currentText.Substring(0, from) + replacement + currentText.Substring(to);
+
+                if (isWindows11)
+                {
+                    // ==========================================================
+                    // WINDOWS 11 → Try TextPattern first (works reliably)
+                    // ==========================================================
+                    if (_editElement.TryGetCurrentPattern(TextPattern.Pattern, out object? textPatternObj))
+                    {
+                        try
                         {
-                            // Extend to end position
-                            int extended = targetRange.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, to - from);
-                            if (extended == (to - from))
+                            var tp = (TextPattern)textPatternObj;
+                            var documentRange = tp.DocumentRange;
+
+                            // Create a range for the text to replace
+                            var targetRange = documentRange.Clone();
+                            
+                            // Move to start position
+                            int moved = targetRange.Move(TextUnit.Character, from);
+                            if (moved == from)
                             {
-                                // Select the range
-                                targetRange.Select();
-                                System.Threading.Thread.Sleep(50);
+                                // Extend to end position
+                                int extended = targetRange.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, to - from);
                                 
-                                // Type the replacement text
-                                SendKeys.SendWait(replacement);
-                                Console.WriteLine($"[NotepadTextExtractor] Replaced text via TextPattern: '{replacement}'");
+                                if (extended == (to - from))
+                                {
+                                    // Select the range (this works correctly on Windows 11)
+                                    targetRange.Select();
+                                    System.Threading.Thread.Sleep(50);
+                                    
+                                    // Type the replacement directly (replaces selection on Windows 11)
+                                    SendKeys.SendWait(replacement);
+                                    System.Threading.Thread.Sleep(100);
+                                    
+                                    // Verify the replacement worked
+                                    string? verifyText = GetNotepadText();
+                                    if (verifyText == newText)
+                                    {
+                                        Console.WriteLine($"[NotepadTextExtractor] Replaced text via TextPattern (Windows 11): '{replacement}'");
+                                        return;
+                                    }
+                                    else
+                                    {
+                                        Console.WriteLine($"[NotepadTextExtractor] Windows 11 TextPattern verification failed, falling back to ValuePattern");
+                                    }
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[NotepadTextExtractor] Windows 11 TextPattern exception: {ex.Message}, falling back...");
+                        }
+                    }
+                    
+                    // ==========================================================
+                    // WINDOWS 11 FALLBACK: Try ValuePattern
+                    // ==========================================================
+                if (_editElement.TryGetCurrentPattern(ValuePattern.Pattern, out object? valuePattern))
+                    {
+                        try
+                {
+                    var vp = (ValuePattern)valuePattern;
+                            vp.SetValue(newText);
+                            System.Threading.Thread.Sleep(100);
+                            
+                            // Verify the replacement
+                            string? verifyText = GetNotepadText();
+                            if (verifyText == newText)
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] Replaced text via ValuePattern (Windows 11 fallback): '{replacement}'");
                                 return;
+                            }
+                            else
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] ValuePattern verification failed (Windows 11)");
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[NotepadTextExtractor] ValuePattern exception (Windows 11): {ex.Message}");
+                        }
+                    }
+                }
+                else
+                {
+                    // ==========================================================
+                    // WINDOWS 10 → ALWAYS try ValuePattern.SetValue first
+                    // ValuePattern IS available for modern Notepad (confirmed via Accessibility Insights)
+                    // This is the most reliable method for Windows 10
+                    // ==========================================================
+                    Console.WriteLine($"[NotepadTextExtractor] Windows 10: Attempting ValuePattern.SetValue (most reliable method)");
+                    
+                    if (_editElement.TryGetCurrentPattern(ValuePattern.Pattern, out object? valuePattern))
+                    {
+                        Console.WriteLine($"[NotepadTextExtractor] ✓ ValuePattern is available, attempting SetValue()");
+                        try
+                        {
+                            var vp = (ValuePattern)valuePattern;
+                            
+                            // Check if it's read-only (shouldn't be, but let's verify)
+                            bool isReadOnly = vp.Current.IsReadOnly;
+                            Console.WriteLine($"[NotepadTextExtractor] ValuePattern.IsReadOnly = {isReadOnly}");
+                            
+                            if (isReadOnly)
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] WARNING: ValuePattern is read-only, cannot use SetValue()");
+                            }
+                            else
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] Calling ValuePattern.SetValue() with {newText.Length} characters...");
+                    vp.SetValue(newText);
+                                System.Threading.Thread.Sleep(150); // Slightly longer delay for Windows 10
+                                
+                                // Verify the replacement worked by checking the text
+                                string? verifyText = GetNotepadText();
+                                if (verifyText == newText)
+                                {
+                                    Console.WriteLine($"[NotepadTextExtractor] ✓ Replaced text via ValuePattern.SetValue (Windows 10): '{currentText.Substring(from, to - from)}' -> '{replacement}'");
+                                    return;
+                }
+                else
+                {
+                                    Console.WriteLine($"[NotepadTextExtractor] ✗ ValuePattern.SetValue verification failed");
+                                    Console.WriteLine($"[NotepadTextExtractor] Expected: {newText.Length} chars, Got: {verifyText?.Length ?? 0} chars");
+                                    Console.WriteLine($"[NotepadTextExtractor] Expected text: '{newText}'");
+                                    Console.WriteLine($"[NotepadTextExtractor] Got text: '{verifyText}'");
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[NotepadTextExtractor] ✗ ValuePattern.SetValue exception: {ex.Message}");
+                            Console.WriteLine($"[NotepadTextExtractor] Stack trace: {ex.StackTrace}");
+                        }
+                    }
+                    else
+                    {
+                        // ValuePattern not available (unexpected, but handle gracefully)
+                        Console.WriteLine($"[NotepadTextExtractor] ✗ ValuePattern not available via TryGetCurrentPattern");
+                        Console.WriteLine($"[NotepadTextExtractor] Falling back to SelectAll+Clipboard method");
+                        
+                        // For modern Windows 10 Notepad, we'll use a workaround:
+                        // Since TextPattern.Move() doesn't work, we'll select all and replace the entire text
+                        // This is less efficient but more reliable than SendKeys navigation
+                        if (_editElement.TryGetCurrentPattern(TextPattern.Pattern, out object? textPatternObj))
+                        {
+                            try
+                            {
+                                var tp = (TextPattern)textPatternObj;
+                                var documentRange = tp.DocumentRange;
+                                
+                                // Select all text
+                                documentRange.Select();
+                                System.Threading.Thread.Sleep(150);
+                                
+                                // Use Windows API clipboard (no STA required) - same as ReplaceAllTextInNotepad
+                                Console.WriteLine($"[NotepadTextExtractor] Attempting to set clipboard via Windows API...");
+                                bool clipboardSet = SetClipboardTextViaAPI(newText);
+                                
+                                if (!clipboardSet)
+                                {
+                                    // Fallback to WPF Clipboard if available
+                                    try
+                                    {
+                                        if (System.Windows.Application.Current != null)
+                                        {
+                                            System.Windows.Application.Current.Dispatcher.Invoke(() =>
+                                            {
+                                                System.Windows.Clipboard.SetText(newText);
+                                            });
+                                            clipboardSet = true;
+                                            Console.WriteLine($"[NotepadTextExtractor] ✓ Set clipboard via WPF Clipboard");
+                                        }
+                                    }
+                                    catch (Exception wpfEx)
+                                    {
+                                        Console.WriteLine($"[NotepadTextExtractor] WPF Clipboard failed: {wpfEx.Message}");
+                                    }
+                                    
+                                    // Final fallback to Forms Clipboard (requires STA)
+                                    if (!clipboardSet)
+                                    {
+                                        try
+                                        {
+                                            System.Windows.Forms.Clipboard.SetText(newText);
+                                            clipboardSet = true;
+                                            Console.WriteLine($"[NotepadTextExtractor] ✓ Set clipboard via Forms Clipboard");
+                                        }
+                                        catch (Exception formsEx)
+                                        {
+                                            Console.WriteLine($"[NotepadTextExtractor] Forms Clipboard failed (STA issue): {formsEx.Message}");
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    Console.WriteLine($"[NotepadTextExtractor] ✓ Set clipboard via Windows API");
+                                }
+                                
+                                if (clipboardSet)
+                                {
+                    System.Threading.Thread.Sleep(50);
+                                    
+                                    // Paste (replaces all selected text instantly)
+                                    SendKeys.SendWait("^v");
+                                    System.Threading.Thread.Sleep(200);
+                                    
+                                    // Verify the replacement
+                                    string? verifyText = GetNotepadText();
+                                    if (verifyText == newText)
+                                    {
+                                        Console.WriteLine($"[NotepadTextExtractor] ✓✓ Replaced text via TextPattern SelectAll+Clipboard (INSTANT PASTE): '{textToReplace}' -> '{replacement}'");
+                                        return;
+                                    }
+                                    else
+                                    {
+                                        Console.WriteLine($"[NotepadTextExtractor] ✗ TextPattern SelectAll+Clipboard verification failed");
+                                        Console.WriteLine($"[NotepadTextExtractor] Expected length: {newText.Length} chars, Got: {verifyText?.Length ?? 0} chars");
+                                        Console.WriteLine($"[NotepadTextExtractor] Expected text: '{newText}'");
+                                        Console.WriteLine($"[NotepadTextExtractor] Got text: '{verifyText}'");
+                                    }
+                                }
+                                else
+                                {
+                                    Console.WriteLine($"[NotepadTextExtractor] ✗ All clipboard methods failed, falling back to SendKeys");
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] TextPattern SelectAll method failed: {ex.Message}");
                             }
                         }
                     }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[NotepadTextExtractor] TextPattern replacement failed: {ex.Message}, falling back...");
-                    }
                 }
 
-                // Try ValuePattern (for classic Notepad)
-                if (_editElement.TryGetCurrentPattern(ValuePattern.Pattern, out object? valuePattern))
+                // Final fallback: SendKeys navigation (last resort - not recommended)
+                // Only used if ValuePattern/TextPattern both fail
+                Console.WriteLine($"[NotepadTextExtractor] FALLBACK: Using SendKeys navigation (last resort)");
+                
+                try
                 {
-                    var vp = (ValuePattern)valuePattern;
-                    string currentTextValue = vp.Current.Value ?? "";
-                    
-                    if (!string.IsNullOrEmpty(currentTextValue))
+                    // Get current text if we don't have it
+                    if (string.IsNullOrEmpty(currentText))
                     {
-                        // Replace the range
-                        string newTextValue = currentTextValue.Substring(0, from) + replacement + currentTextValue.Substring(to);
-                        vp.SetValue(newTextValue);
-                        Console.WriteLine($"[NotepadTextExtractor] Replaced text via ValuePattern: '{currentTextValue.Substring(from, to - from)}' -> '{replacement}'");
-                        return;
+                        currentText = GetNotepadText();
+                        if (string.IsNullOrEmpty(currentText))
+                            return;
                     }
+                    
+                    // Navigate to start
+                    SendKeys.SendWait("^{HOME}"); // Ctrl+Home to go to start
+                    System.Threading.Thread.Sleep(80);
+                    
+                    // Navigate to position 'from' using Right Arrow
+                    for (int i = 0; i < from && i < 1000; i++) // Limit to 1000 chars to avoid infinite loop
+                    {
+                        SendKeys.SendWait("{RIGHT}");
+                        System.Threading.Thread.Sleep(1);
+                    }
+                    System.Threading.Thread.Sleep(50);
+                    
+                    // Delete (to - from) characters
+                    int deleteCount = to - from;
+                    for (int i = 0; i < deleteCount; i++)
+                    {
+                        SendKeys.SendWait("{DELETE}");
+                        System.Threading.Thread.Sleep(2);
+                    }
+                    System.Threading.Thread.Sleep(50);
+                    
+                    // Type replacement
+                    SendKeys.SendWait(replacement);
+                    System.Threading.Thread.Sleep(80);
+
+                    Console.WriteLine($"[NotepadTextExtractor] Replaced text via SendKeys fallback: '{replacement}'");
                 }
-
-                // Fallback: Use SendKeys to simulate text replacement
-                Console.WriteLine($"[NotepadTextExtractor] Falling back to SendKeys for text replacement.");
-                string currentText = GetNotepadText() ?? "";
-                if (string.IsNullOrEmpty(currentText)) return;
-
-                // Select all and replace
-                string newText = currentText.Substring(0, from) + replacement + currentText.Substring(to);
-                SendKeys.SendWait("^a"); // Select all
-                System.Threading.Thread.Sleep(50);
-                SendKeys.SendWait(newText);
-
-                Console.WriteLine($"[NotepadTextExtractor] Replaced text via SendKeys: '{currentText.Substring(from, to - from)}' -> '{replacement}'");
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[NotepadTextExtractor] SendKeys fallback failed: {ex.Message}");
+                }
+                
+                Console.WriteLine($"[NotepadTextExtractor] All replacement methods failed. Text not replaced.");
             }
             catch (Exception ex)
             {
@@ -437,11 +795,15 @@ namespace NotepadOverlayProofreader.Addin
 
         /// <summary>
         /// Replaces all text in Notepad with new text
+        /// Optimized for Windows 10: Uses ValuePattern.SetValue() for instant replacement
         /// </summary>
         public void ReplaceAllTextInNotepad(string newText)
         {
             try
             {
+                bool isWindows11 = IsWindows11OrLater();
+                Console.WriteLine($"[NotepadTextExtractor] ReplaceAllTextInNotepad called: {newText.Length} characters (OS: {(isWindows11 ? "Windows 11" : "Windows 10")})");
+                
                 _notepadWindow = FindNotepadWindow();
                 if (_notepadWindow == null)
                     return;
@@ -454,7 +816,96 @@ namespace NotepadOverlayProofreader.Addin
                 _editElement.SetFocus();
                 System.Threading.Thread.Sleep(100);
 
-                // Try TextPattern first (works for modern Notepad)
+                // ==========================================================
+                // METHOD 1: ValuePattern.SetValue() - ALWAYS TRY FIRST (instant, no typing)
+                // Note: GetSupportedPatterns() may not show ValuePattern even though it's available
+                // Accessibility Insights shows ValuePattern IS available, so we try it anyway
+                // ==========================================================
+                Console.WriteLine($"[NotepadTextExtractor] Attempting ValuePattern.SetValue() (instant replacement)...");
+                Console.WriteLine($"[NotepadTextExtractor] Element type: {_editElement.Current.ControlType.ProgrammaticName}");
+                Console.WriteLine($"[NotepadTextExtractor] Element name: {_editElement.Current.Name}");
+                
+                // Try multiple ways to get ValuePattern
+                ValuePattern? vp = null;
+                
+                // Method 1: TryGetCurrentPattern (standard way)
+                if (_editElement.TryGetCurrentPattern(ValuePattern.Pattern, out object? valuePatternObj))
+                {
+                    Console.WriteLine($"[NotepadTextExtractor] ✓ ValuePattern found via TryGetCurrentPattern");
+                    vp = (ValuePattern)valuePatternObj;
+                }
+                else
+                {
+                    // Method 2: Try GetCurrentPattern directly (might work even if GetSupportedPatterns doesn't show it)
+                    try
+                    {
+                        vp = (ValuePattern)_editElement.GetCurrentPattern(ValuePattern.Pattern);
+                        Console.WriteLine($"[NotepadTextExtractor] ✓ ValuePattern found via GetCurrentPattern (direct)");
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[NotepadTextExtractor] ✗ ValuePattern not available via GetCurrentPattern: {ex.Message}");
+                    }
+                }
+                
+                if (vp != null)
+                {
+                    try
+                    {
+                        // Check if read-only
+                        bool isReadOnly = vp.Current.IsReadOnly;
+                        Console.WriteLine($"[NotepadTextExtractor] ValuePattern.IsReadOnly = {isReadOnly}");
+                        
+                        if (!isReadOnly)
+                        {
+                            Console.WriteLine($"[NotepadTextExtractor] Calling ValuePattern.SetValue() with {newText.Length} characters...");
+                            Console.WriteLine($"[NotepadTextExtractor] Text preview: '{newText.Substring(0, Math.Min(30, newText.Length))}...'");
+                            
+                    vp.SetValue(newText);
+                            System.Threading.Thread.Sleep(200); // Longer delay to ensure it's applied
+                            
+                            // Verify
+                            string? verifyText = GetNotepadText();
+                            if (verifyText == newText)
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] ✓✓✓ Replaced all text via ValuePattern.SetValue (INSTANT): {newText.Length} characters");
+                                return;
+                }
+                else
+                {
+                                Console.WriteLine($"[NotepadTextExtractor] ✗ ValuePattern.SetValue verification failed");
+                                Console.WriteLine($"[NotepadTextExtractor] Expected: {newText.Length} chars, Got: {verifyText?.Length ?? 0} chars");
+                                if (newText.Length > 0 && (verifyText?.Length ?? 0) > 0)
+                                {
+                                    Console.WriteLine($"[NotepadTextExtractor] Expected preview: '{newText.Substring(0, Math.Min(50, newText.Length))}...'");
+                                    Console.WriteLine($"[NotepadTextExtractor] Got preview: '{verifyText?.Substring(0, Math.Min(50, verifyText?.Length ?? 0))}...'");
+                                }
+                            }
+                        }
+                        else
+                        {
+                            Console.WriteLine($"[NotepadTextExtractor] ✗ ValuePattern is read-only, cannot use SetValue()");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[NotepadTextExtractor] ✗ ValuePattern.SetValue exception: {ex.Message}");
+                        Console.WriteLine($"[NotepadTextExtractor] Exception type: {ex.GetType().Name}");
+                        Console.WriteLine($"[NotepadTextExtractor] Stack trace: {ex.StackTrace}");
+                    }
+                }
+                else
+                {
+                    Console.WriteLine($"[NotepadTextExtractor] ✗ ValuePattern not available via any method");
+                    Console.WriteLine($"[NotepadTextExtractor] Note: GetSupportedPatterns() may not list ValuePattern even if it's available");
+                }
+
+                // ==========================================================
+                // METHOD 2: TextPattern SelectAll + Clipboard Paste (fast, instant paste)
+                // Try WPF Clipboard first (works in WPF context), fallback to Forms Clipboard
+                // ==========================================================
+                Console.WriteLine($"[NotepadTextExtractor] Attempting TextPattern SelectAll + Clipboard Paste...");
+                
                 if (_editElement.TryGetCurrentPattern(TextPattern.Pattern, out object? textPatternObj))
                 {
                     try
@@ -464,50 +915,110 @@ namespace NotepadOverlayProofreader.Addin
                         
                         // Select all text
                         documentRange.Select();
-                        System.Threading.Thread.Sleep(50);
+                        System.Threading.Thread.Sleep(150);
                         
-                        // Type the new text
-                        SendKeys.SendWait(newText);
-                        Console.WriteLine($"[NotepadTextExtractor] Replaced all text via TextPattern ({newText.Length} characters)");
-                        return;
+                        // Try to set clipboard - use Windows API first (no STA required), then WPF, then Forms
+                        bool clipboardSet = false;
+                        
+                        // Method 1: Windows API (works without STA thread)
+                        Console.WriteLine($"[NotepadTextExtractor] Attempting to set clipboard via Windows API...");
+                        clipboardSet = SetClipboardTextViaAPI(newText);
+                        if (clipboardSet)
+                        {
+                            Console.WriteLine($"[NotepadTextExtractor] ✓ Set clipboard via Windows API");
+                        }
+                        else
+                        {
+                            // Method 2: Try WPF Clipboard (if we're in a WPF context)
+                            try
+                            {
+                                if (System.Windows.Application.Current != null)
+                                {
+                                    System.Windows.Application.Current.Dispatcher.Invoke(() =>
+                                    {
+                                        System.Windows.Clipboard.SetText(newText);
+                                    });
+                                    clipboardSet = true;
+                                    Console.WriteLine($"[NotepadTextExtractor] ✓ Set clipboard via WPF Clipboard");
+                                }
+                            }
+                            catch (Exception wpfEx)
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] WPF Clipboard failed: {wpfEx.Message}");
+                            }
+                            
+                            // Method 3: Fallback to Forms Clipboard (requires STA thread)
+                            if (!clipboardSet)
+                            {
+                                try
+                                {
+                                    System.Windows.Forms.Clipboard.SetText(newText);
+                                    clipboardSet = true;
+                                    Console.WriteLine($"[NotepadTextExtractor] ✓ Set clipboard via Forms Clipboard");
+                                }
+                                catch (Exception formsEx)
+                                {
+                                    Console.WriteLine($"[NotepadTextExtractor] Forms Clipboard failed (STA issue): {formsEx.Message}");
+                                }
+                            }
+                        }
+                        
+                        if (clipboardSet)
+                        {
+                    System.Threading.Thread.Sleep(50);
+                            
+                            // Paste (replaces all selected text instantly)
+                            SendKeys.SendWait("^v");
+                            System.Threading.Thread.Sleep(200);
+                            
+                            // Verify
+                            string? verifyText = GetNotepadText();
+                            if (verifyText == newText)
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] ✓✓ Replaced all text via TextPattern SelectAll+Clipboard (INSTANT PASTE): {newText.Length} characters");
+                                return;
+                            }
+                            else
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] ✗ TextPattern SelectAll+Clipboard verification failed");
+                            }
+                        }
+                        
+                        // If clipboard failed, use direct type (slower, but works)
+                        if (!clipboardSet)
+                        {
+                            Console.WriteLine($"[NotepadTextExtractor] Using direct type fallback (character-by-character, slower)...");
+                    SendKeys.SendWait(newText);
+                            System.Threading.Thread.Sleep(150);
+                            
+                            string? verifyText = GetNotepadText();
+                            if (verifyText == newText)
+                            {
+                                Console.WriteLine($"[NotepadTextExtractor] ✓ Replaced all text via TextPattern SelectAll+Type (SLOW): {newText.Length} characters");
+                                return;
+                            }
+                        }
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[NotepadTextExtractor] TextPattern replacement failed: {ex.Message}, falling back...");
+                        Console.WriteLine($"[NotepadTextExtractor] ✗ TextPattern SelectAll method failed: {ex.Message}");
                     }
                 }
-
-                // Try ValuePattern (for classic Notepad)
-                if (_editElement.TryGetCurrentPattern(ValuePattern.Pattern, out object? valuePattern))
+                else
                 {
-                    var vp = (ValuePattern)valuePattern;
-                    string currentValue = vp.Current.Value ?? "";
-                    
-                    // Only use ValuePattern if it has a value (classic Notepad)
-                    if (!string.IsNullOrEmpty(currentValue) || currentValue.Length == 0)
-                    {
-                        try
-                        {
-                            vp.SetValue(newText);
-                            Console.WriteLine($"[NotepadTextExtractor] Replaced all text via ValuePattern ({newText.Length} characters)");
-                            return;
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"[NotepadTextExtractor] ValuePattern.SetValue failed: {ex.Message}, falling back...");
-                        }
-                    }
+                    Console.WriteLine($"[NotepadTextExtractor] ✗ TextPattern not available");
                 }
 
-                // Fallback: Use SendKeys to simulate text replacement
-                Console.WriteLine($"[NotepadTextExtractor] Falling back to SendKeys for text replacement.");
-
-                // Select all and replace
+                // ==========================================================
+                // Fallback: SelectAll + Type (slow, but works as last resort)
+                // ==========================================================
+                Console.WriteLine($"[NotepadTextExtractor] Falling back to SelectAll+Type (slow method)");
                 SendKeys.SendWait("^a"); // Select all
                 System.Threading.Thread.Sleep(50);
-                SendKeys.SendWait(newText);
-
-                Console.WriteLine($"[NotepadTextExtractor] Replaced all text via SendKeys ({newText.Length} characters)");
+                SendKeys.SendWait(newText); // Type (character by character - slow)
+                System.Threading.Thread.Sleep(100);
+                
+                Console.WriteLine($"[NotepadTextExtractor] Replaced all text via SelectAll+Type: {newText.Length} characters");
             }
             catch (Exception ex)
             {
@@ -636,8 +1147,8 @@ namespace NotepadOverlayProofreader.Addin
                     if (editElement.TryGetCurrentPattern(TextPattern.Pattern, out object? textPattern))
                     {
                         Console.WriteLine($"[NotepadTextExtractor] Found Document element (modern Notepad): {editElement.Current.Name ?? "unnamed"}");
-                        return editElement;
-                    }
+                    return editElement;
+                }
                 }
 
                 // Strategy 2: Try Pane control (alternative for modern Notepad)
@@ -658,10 +1169,10 @@ namespace NotepadOverlayProofreader.Addin
                 editElement = window.FindFirst(TreeScope.Descendants, docOrPaneCondition);
 
                 if (editElement != null && editElement.TryGetCurrentPattern(TextPattern.Pattern, out object? _))
-                {
+                    {
                     Console.WriteLine($"[NotepadTextExtractor] Found Document/Pane element (modern Notepad): {editElement.Current.Name ?? "unnamed"}");
-                    return editElement;
-                }
+                        return editElement;
+                    }
 
                 // Strategy 4: Try Edit control (classic Notepad - FALLBACK)
                 AutomationCondition editCondition = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit);

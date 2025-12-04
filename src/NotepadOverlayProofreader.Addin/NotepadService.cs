@@ -526,11 +526,68 @@ namespace NotepadOverlayProofreader.Addin
 
                                 bool isApplyAll = suggestionsToApply.Count > 1;
 
-                                foreach (var suggestion in suggestionsToApply)
+                                // For Windows 10, apply all corrections at once (one blink)
+                                // For Windows 11, apply one by one (works fine)
+                                bool isWindows11 = Environment.OSVersion.Version.Build >= 22000;
+                                
+                                if (isApplyAll && !isWindows11)
                                 {
-                                    ApplySuggestion(suggestion.id);
-                                    // Small delay between applications to ensure proper text replacement
-                                    await Task.Delay(100);
+                                    // Windows 10: Apply all corrections in one shot
+                                    Console.WriteLine($"[NotepadService] Windows 10: Applying all {suggestionsToApply.Count} corrections at once (one blink)");
+                                    
+                                    // Get current text
+                                    string? currentText = _textExtractor.GetNotepadText();
+                                    if (string.IsNullOrEmpty(currentText))
+                                    {
+                                        Console.WriteLine($"[NotepadService] Could not get current text for Apply All");
+                                        return;
+                                    }
+                                    
+                                    // Build new text with all corrections applied
+                                    // Sort by position (highest to lowest) to avoid offset shifting
+                                    var sortedSuggestions = suggestionsToApply.OrderByDescending(s => s.to).ToList();
+                                    string newText = currentText;
+                                    
+                                    foreach (var suggestion in sortedSuggestions)
+                                    {
+                                        // Verify position is still valid
+                                        if (suggestion.from >= 0 && suggestion.to <= newText.Length && suggestion.from < suggestion.to)
+                                        {
+                                            string textAtPosition = newText.Substring(suggestion.from, suggestion.to - suggestion.from);
+                                            
+                                            // If text matches, apply replacement
+                                            if (textAtPosition == suggestion.text)
+                                            {
+                                                newText = newText.Substring(0, suggestion.from) + suggestion.suggestion + newText.Substring(suggestion.to);
+                                                Console.WriteLine($"[NotepadService] Applied correction: '{suggestion.text}' -> '{suggestion.suggestion}' at {suggestion.from}-{suggestion.to}");
+                                            }
+                                            else
+                                            {
+                                                Console.WriteLine($"[NotepadService] WARNING: Text mismatch for '{suggestion.text}' at {suggestion.from}-{suggestion.to}, skipping");
+                                            }
+                                        }
+                                    }
+                                    
+                                    // Replace entire text in one shot (instant paste)
+                                    _textExtractor.ReplaceAllTextInNotepad(newText);
+                                    
+                                    // Remove all applied suggestions
+                                    foreach (var suggestion in suggestionsToApply)
+                                    {
+                                        _currentSuggestions.Remove(suggestion);
+                                    }
+                                    
+                                    Console.WriteLine($"[NotepadService] ✓✓ Applied all {suggestionsToApply.Count} corrections in one shot (Windows 10)");
+                                }
+                                else
+                                {
+                                    // Windows 11 or single suggestion: Apply one by one
+                                    foreach (var suggestion in suggestionsToApply)
+                                    {
+                                        ApplySuggestion(suggestion.id);
+                                        // Small delay between applications to ensure proper text replacement
+                                        await Task.Delay(100);
+                                    }
                                 }
 
                                 // If Apply All was used, clear underlines and trigger re-scan
@@ -615,9 +672,78 @@ namespace NotepadOverlayProofreader.Addin
                 }
 
                 Console.WriteLine($"[NotepadService] Found suggestion: '{suggestion.text}' -> '{suggestion.suggestion}'");
+                Console.WriteLine($"[NotepadService] Suggestion positions: from={suggestion.from}, to={suggestion.to}");
 
-                // Apply suggestion to Notepad
-                _textExtractor.ReplaceTextInNotepad(suggestion.from, suggestion.to, suggestion.suggestion);
+                // Get current text to verify positions are still valid
+                string? currentText = _textExtractor.GetNotepadText();
+                if (!string.IsNullOrEmpty(currentText))
+                {
+                    Console.WriteLine($"[NotepadService] Current text length: {currentText.Length}");
+                    Console.WriteLine($"[NotepadService] Current text: '{currentText}'");
+                    
+                    // Verify the text at the given position matches what we expect to replace
+                    if (suggestion.from >= 0 && suggestion.to <= currentText.Length && suggestion.from < suggestion.to)
+                    {
+                        string textAtPosition = currentText.Substring(suggestion.from, suggestion.to - suggestion.from);
+                        Console.WriteLine($"[NotepadService] Text at position {suggestion.from}-{suggestion.to}: '{textAtPosition}'");
+                        Console.WriteLine($"[NotepadService] Expected text to replace: '{suggestion.text}'");
+                        
+                        if (textAtPosition != suggestion.text)
+                        {
+                            Console.WriteLine($"[NotepadService] WARNING: Text at position doesn't match! Searching for correct position...");
+                            
+                            // Search near the original position first (within 50 characters)
+                            int searchStart = Math.Max(0, suggestion.from - 50);
+                            int searchEnd = Math.Min(currentText.Length, suggestion.to + 50);
+                            string searchArea = currentText.Substring(searchStart, searchEnd - searchStart);
+                            
+                            int foundIndex = searchArea.IndexOf(suggestion.text, StringComparison.Ordinal);
+                            if (foundIndex >= 0)
+                            {
+                                int newFrom = searchStart + foundIndex;
+                                int newTo = newFrom + suggestion.text.Length;
+                                Console.WriteLine($"[NotepadService] Found text near original position: {newFrom}-{newTo}");
+                                
+                                // Apply suggestion to Notepad with corrected positions
+                                _textExtractor.ReplaceTextInNotepad(newFrom, newTo, suggestion.suggestion);
+                            }
+                            else
+                            {
+                                // If not found nearby, search the entire document
+                                foundIndex = currentText.IndexOf(suggestion.text, StringComparison.Ordinal);
+                                if (foundIndex >= 0)
+                                {
+                                    int newFrom = foundIndex;
+                                    int newTo = foundIndex + suggestion.text.Length;
+                                    Console.WriteLine($"[NotepadService] Found text at new position (full search): {newFrom}-{newTo}");
+                                    
+                                    // Apply suggestion to Notepad with corrected positions
+                                    _textExtractor.ReplaceTextInNotepad(newFrom, newTo, suggestion.suggestion);
+                                }
+                                else
+                                {
+                                    Console.WriteLine($"[NotepadService] ERROR: Could not find text '{suggestion.text}' in current document!");
+                                    return;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            // Text matches, use original positions
+                            _textExtractor.ReplaceTextInNotepad(suggestion.from, suggestion.to, suggestion.suggestion);
+                        }
+                    }
+                    else
+                    {
+                        Console.WriteLine($"[NotepadService] ERROR: Invalid positions! from={suggestion.from}, to={suggestion.to}, textLength={currentText.Length}");
+                        return;
+                    }
+                }
+                else
+                {
+                    // Fallback to original method if we can't get current text
+                    _textExtractor.ReplaceTextInNotepad(suggestion.from, suggestion.to, suggestion.suggestion);
+                }
 
                 // Remove from current suggestions
                 _currentSuggestions.Remove(suggestion);
